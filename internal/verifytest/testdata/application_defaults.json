@@ -1,0 +1,106 @@
+{
+  "adaptiveAuthentication": {},
+  "apiAccessClients": [],
+  "applicationState": true,
+  "approvalRequired": false,
+  "customIcon": "",
+  "customization": {
+    "themeId": "default"
+  },
+  "defaultIcon": "/appaccess/v1.0/icons/openid_connect_logo160.png",
+  "icon": "/appaccess/v1.0/icons/openid_connect_logo160.png",
+  "identitySources": [],
+  "providers": {
+    "oidc": {
+      "consentAction": "always_prompt",
+      "entitlements": [],
+      "grantProperties": {
+        "generateDeviceFlowQRCode": "false"
+      },
+      "properties": {
+        "accessTokenExpiry": 3600,
+        "additionalConfig": {
+          "actorTokenRequired": false,
+          "allowedClientAssertionVerificationKeys": [],
+          "authorizeRspEncryptionAlg": "none",
+          "authorizeRspEncryptionEnc": "none",
+          "authorizeRspSigningAlg": "RS256",
+          "certificateBoundAccessTokens": false,
+          "clientAuthMethod": "default",
+          "dpopBoundAccessTokens": false,
+          "dpopProofSigningAlg": "RS256",
+          "enrichClientCredentialsFlow": false,
+          "exchangeForSSOSessionOption": "default",
+          "ignoreUnknownAuthDetailTypes": true,
+          "logoutOption": "none",
+          "oidcv3": true,
+          "requestObjectMaxExpFromNbf": 1800,
+          "requestObjectParametersOnly": false,
+          "requestObjectRequireExp": true,
+          "requestObjectSigningAlg": "RS256",
+          "requireConsentAttributeMapClaimNames": [],
+          "requirePushAuthorize": false,
+          "responseModes": [],
+          "responseTypes": [],
+          "restrictAuthDetailTypes": true,
+          "skipDefaultMayActValidation": false,
+          "suppressDefaultClaims": false,
+          "tctxMapping": "",
+          "useUserDefaultEntitlements": false,
+          "validateDPoPProofJti": false
+        },
+        "consentType": "dpcm",
+        "doNotGenerateClientSecret": "false",
+        "generateRefreshToken": "false",
+        "idTokenEncryptAlg": "none",
+        "idTokenEncryptEnc": "none",
+        "idTokenSigningAlg": "RS256",
+        "sendAllKnownUserAttributes": "false"
+      },
+      "requirePkceVerification": "true",
+      "restrictEntitlements": true,
+      "scopes": []
+    },
+    "saml": {
+      "justInTimeProvisioning": "false",
+      "properties": {
+        "companyName": "IBM"
+      }
+    },
+    "sso": {
+      "userOptions": "oidc"
+    }
+  },
+  "provisioning": {
+    "attributeMappings": [],
+    "authentication": {},
+    "extension": {},
+    "generatePassword": false,
+    "generatePasswordOnRestore": false,
+    "generatedPasswordRecipients": [],
+    "policies": {
+      "adoptionPolicy": {
+        "matchingAttributes": [],
+        "remediationPolicy": {}
+      },
+      "deProvAction": "delete",
+      "deProvPolicy": "disabled",
+      "gracePeriod": 30,
+      "passwordSync": "disabled",
+      "provPolicy": "disabled"
+    },
+    "provisioningState": "disabled",
+    "reverseAttributeMappings": [],
+    "sendNotifications": false
+  },
+  "provisioningMode": "",
+  "signonState": true,
+  "templateId": "998",
+  "type": "OpenID Connect",
+  "visibleOnLaunchpad": true,
+  "xforce": {
+    "description": "The template to access Connect type of application.",
+    "icon": "/appaccess/v1.0/icons/openid_connect_logo160.png",
+    "name": "OpenID Connect"
+  }
+}
