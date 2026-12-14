@@ -33,7 +33,7 @@ Note the client ID and secret.
 The provider is private and not published to the Terraform Registry. `make install` builds it and puts it in Terraform's local plugin directory (`~/.terraform.d/plugins`), where `terraform init` finds it with no extra configuration:
 
 ```sh
-git clone <this repository> terraform-provider-verify
+git clone git@github.com:SamChinellato/verify-terraform-provider.git terraform-provider-verify
 cd terraform-provider-verify
 make install
 ```
