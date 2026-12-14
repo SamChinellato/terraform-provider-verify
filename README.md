@@ -53,6 +53,18 @@ VERIFY_CLIENT_ID=...
 VERIFY_CLIENT_SECRET=...
 ```
 
+`VERIFY_CLIENT_ID` and `VERIFY_CLIENT_SECRET` are the credentials if a Verify API Key. 
+
+Refer to the following table to select the required entitlements when generating an API Key:
+
+| Feature | Console name | Entitlement ID | Needed for |
+|---|---|---|---|
+| OIDC applications | Manage application lifecycle | `manageAppAccessAdmin` | `verify_oidc_application`, `verify_application_access`, `verify_agent_application_link` (links are stored on the app), claim attribute lookup |
+| Users and groups | Manage users and groups | `manageUserGroups` | `verify_user`, `verify_group`, the `verify_user` / `verify_group` data sources, and giving specific users or groups access to an app |
+| AI agents | Write agents | `writeAgents` | `verify_agent`: create, update, delete, tags, owners, external IDs |
+| Agent status | Manage agent status | `manageAgentStatus` | Setting `status` on `verify_agent` (e.g. `ACTIVE`). `writeAgents` alone can't change status. |
+| Access policy lookup | Read access policies | `readAccessPolicies` | The `verify_access_policy` data source only. Referencing a policy by ID doesn't need it. |
+
 You can set `tenant`, `client_id` and `client_secret` in the `provider "verify"` block instead, but keep the secret out of version control.
 
 ### 5. Write a configuration
