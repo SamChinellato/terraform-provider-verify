@@ -233,3 +233,64 @@ func TestAuthz_DefaultAuthnMethodsOnAllowAreNotDrift(t *testing.T) {
 		},
 	})
 }
+
+func TestClaims_StaticMayActRoundTrips(t *testing.T) {
+	// may_act as a fixed JSON value (function.custom), next to a normal attribute claim.
+	env := mockTarget(t)
+	cfg := func(sub string) string {
+		return env.Provider + fmt.Sprintf(`
+resource "verify_oidc_application" "signin" {
+  name            = "tfacc-signin"
+  application_url = "https://app.example.com/"
+  redirect_uris   = ["https://app.example.com/callback"]
+  grant_types     = ["authorization_code"]
+  access_token_claims = [
+    { name = "groups", source = "groupIds" },
+    { name = "may_act", value = jsonencode({ sub = %q }) },
+  ]
+}`, sub)
+	}
+	env.Run(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("agent-1"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("verify_oidc_application.signin", "access_token_claims.1.value", `{"sub":"agent-1"}`),
+					check(func() error {
+						app := env.Mock.Application(env.Mock.ApplicationID("tfacc-signin"))
+						oidc, _ := appProps(app)
+						maps := oidc["token"].(map[string]any)["attributeMappings"].([]any)
+						b, _ := json.Marshal(maps)
+						if !strings.Contains(string(b), `"targetName":"may_act"`) || !strings.Contains(string(b), `"custom":"{\"sub\":\"agent-1\"}"`) {
+							return fmt.Errorf("may_act not sent as function.custom: %s", b)
+						}
+						if !strings.Contains(string(b), `"targetName":"groups"`) || !strings.Contains(string(b), `"sourceId"`) {
+							return fmt.Errorf("attribute claim lost: %s", b)
+						}
+						return nil
+					}),
+				),
+			},
+			{
+				Config:           cfg("agent-1"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{
+				Config:           cfg("agent-2"),
+				ConfigPlanChecks: expectAction("verify_oidc_application.signin", plancheck.ResourceActionUpdate),
+				Check:            resource.TestCheckResourceAttr("verify_oidc_application.signin", "access_token_claims.1.value", `{"sub":"agent-2"}`),
+			},
+			{
+				Config: env.Provider + `
+resource "verify_oidc_application" "signin" {
+  name            = "tfacc-signin"
+  application_url = "https://app.example.com/"
+  redirect_uris   = ["https://app.example.com/callback"]
+  grant_types     = ["authorization_code"]
+  access_token_claims = [{ name = "may_act", source = "groupIds", value = "{}" }]
+}`,
+				ExpectError: regexp.MustCompile(`needs exactly one of source or value`),
+			},
+		},
+	})
+}

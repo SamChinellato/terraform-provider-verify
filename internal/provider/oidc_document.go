@@ -40,7 +40,8 @@ func grantTypeNames() []string {
 // claim maps a Verify attribute into a token claim.
 type claim struct {
 	Name            string // target claim name, e.g. "groups"
-	SourceID        string // Verify attribute ID
+	SourceID        string // Verify attribute ID (empty for a static value)
+	Value           string // static JSON value, sent as function.custom (e.g. may_act)
 	UpdateOnRefresh bool
 }
 
@@ -489,6 +490,10 @@ func agentLink(doc map[string]any) (agentID string, purposes []string) {
 func claimMappings(claims []claim) []any {
 	out := make([]any, 0, len(claims))
 	for _, c := range claims {
+		if c.Value != "" {
+			out = append(out, map[string]any{"targetName": c.Name, "function": map[string]any{"custom": c.Value}})
+			continue
+		}
 		out = append(out, map[string]any{"targetName": c.Name, "sourceId": c.SourceID})
 	}
 	return out
@@ -513,7 +518,11 @@ func readClaims(mappings any, refresh []string) []claim {
 		if name == "" {
 			continue
 		}
-		out = append(out, claim{Name: name, SourceID: str(mm["sourceId"]), UpdateOnRefresh: contains(refresh, name)})
+		value := ""
+		if f, ok := mm["function"].(map[string]any); ok {
+			value = str(f["custom"])
+		}
+		out = append(out, claim{Name: name, SourceID: str(mm["sourceId"]), Value: value, UpdateOnRefresh: contains(refresh, name)})
 	}
 	return out
 }
