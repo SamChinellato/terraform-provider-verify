@@ -403,7 +403,7 @@ func (r *accessPolicyResource) Schema(_ context.Context, _ resource.SchemaReques
 						Validators: []validator.String{stringvalidator.OneOf("ACTION_ALLOW", "ACTION_DENY", "ACTION_MFA_ALWAYS", "ACTION_MFA_PER_SESSION")},
 					},
 					"authn_methods": schema.ListAttribute{
-						Description: "Second factors for MFA actions, e.g. `[\"anyFactor\"]`.",
+						Description: "Second factors for MFA actions, e.g. `[\"anyFactor\"]`. Ignored (and never drift) on ALLOW and DENY rules, where Verify may fill in its own default.",
 						ElementType: types.StringType, Optional: true, Computed: true,
 						Default: listdefault.StaticValue(types.ListValueMust(types.StringType, nil)),
 					},
@@ -444,9 +444,20 @@ func (m *accessPolicyResourceModel) toAPI(ctx context.Context) client.FullAccess
 	return p
 }
 
+// isMFA reports whether a rule action asks for a second factor; only then do authn methods matter.
+func isMFA(action string) bool { return strings.HasPrefix(action, "ACTION_MFA") }
+
 // fromAPI maps Verify's rules back. Rules with conditions this resource doesn't model are an
 // error rather than silently dropped, so import never hides part of a policy.
+//
+// Verify fills in authn methods on ALLOW/DENY rules (e.g. "anyFactor") even when none are sent,
+// and they have no effect there. For those rules the planned value is kept, so this is not drift;
+// for MFA rules the stored methods are reported as they are.
 func (m *accessPolicyResourceModel) fromAPI(p *client.FullAccessPolicy) error {
+	planned := map[int]types.List{}
+	for i, r := range m.Rules {
+		planned[i] = r.AuthnMethods
+	}
 	m.ID = types.StringValue(p.ID)
 	m.Name = types.StringValue(p.Name)
 	m.Description = types.StringValue(p.Description)
@@ -465,6 +476,13 @@ func (m *accessPolicyResourceModel) fromAPI(p *client.FullAccessPolicy) error {
 			}
 		}
 		methods, _ := types.ListValueFrom(context.Background(), types.StringType, nonNil(r.Result.AuthnMethods))
+		if !isMFA(r.Result.Action) {
+			if prev, ok := planned[len(rules)]; ok && !prev.IsNull() && !prev.IsUnknown() {
+				methods = prev
+			} else {
+				methods = types.ListValueMust(types.StringType, nil)
+			}
+		}
 		when, _ := types.ListValueFrom(context.Background(), types.StringType, nonNil(attrs))
 		rules = append(rules, policyRule{Name: types.StringValue(r.Name), Action: types.StringValue(r.Result.Action), AuthnMethods: methods, WhenAllTrue: when})
 	}

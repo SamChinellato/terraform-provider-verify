@@ -1301,6 +1301,7 @@ func (s *Server) createPolicy(w http.ResponseWriter, body []byte) {
 	id := strconv.Itoa(2000000 + s.nextID)
 	n, _ := strconv.Atoi(id)
 	doc["id"] = n
+	fillDefaultAuthnMethods(doc)
 	s.policies[id] = str(doc["name"])
 	s.policyDocs[id] = doc
 	writeJSON(w, http.StatusCreated, map[string]any{"id": n})
@@ -1322,6 +1323,7 @@ func (s *Server) policyDoc(w http.ResponseWriter, r *http.Request, body []byte, 
 			return
 		}
 		next["id"] = doc["id"]
+		fillDefaultAuthnMethods(next)
 		s.policyDocs[id] = next
 		s.policies[id] = str(next["name"])
 		writeJSON(w, http.StatusOK, next)
@@ -1417,6 +1419,18 @@ func (s *Server) customAttr(w http.ResponseWriter, r *http.Request, body []byte,
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+// fillDefaultAuthnMethods mimics Verify, which stores ["anyFactor"] for a rule sent with no
+// authn methods (seen on a real tenant, 2026-12-17).
+func fillDefaultAuthnMethods(doc map[string]any) {
+	rules, _ := doc["rules"].([]any)
+	for _, r := range rules {
+		res, _ := r.(map[string]any)["result"].(map[string]any)
+		if m, _ := res["authnMethods"].([]any); len(m) == 0 {
+			res["authnMethods"] = []any{"anyFactor"}
+		}
 	}
 }
 

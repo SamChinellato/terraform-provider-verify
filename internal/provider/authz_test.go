@@ -198,3 +198,38 @@ resource "verify_access_policy" "bad" {
 		},
 	})
 }
+
+func TestAuthz_DefaultAuthnMethodsOnAllowAreNotDrift(t *testing.T) {
+	// Verify stores ["anyFactor"] on an ALLOW rule sent with none. That must not fail the apply or
+	// show as a change; an MFA rule's methods are still compared exactly.
+	env := mockTarget(t)
+	env.Run(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				Config: env.Provider + fmt.Sprintf(authzConfig, "v1"),
+				Check: check(func() error {
+					doc := env.Mock.PolicyDoc(env.Mock.PolicyIDByName("tfacc-exchange"))
+					res := doc["rules"].([]any)[1].(map[string]any)["result"].(map[string]any)
+					if fmt.Sprint(res["authnMethods"]) != "[anyFactor]" {
+						return fmt.Errorf("mock should store the default like Verify, got %v", res["authnMethods"])
+					}
+					return nil
+				}),
+			},
+			{
+				Config:           env.Provider + fmt.Sprintf(authzConfig, "v1"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{
+				// Someone changes the MFA rule's factor in the console: that IS drift.
+				PreConfig: func() {
+					env.Mock.EditPolicyDoc(env.Mock.PolicyIDByName("tfacc-exchange"), func(d map[string]any) {
+						d["rules"].([]any)[0].(map[string]any)["result"].(map[string]any)["authnMethods"] = []any{"emailotp"}
+					})
+				},
+				Config:           env.Provider + fmt.Sprintf(authzConfig, "v1"),
+				ConfigPlanChecks: expectAction("verify_access_policy.p", plancheck.ResourceActionUpdate),
+			},
+		},
+	})
+}
