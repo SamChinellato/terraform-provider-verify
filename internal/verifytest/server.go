@@ -20,6 +20,7 @@ package verifytest
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -88,6 +89,12 @@ type Server struct {
 
 	// policies maps access policy ID to name.
 	policies map[string]string
+	// policyDocs holds full v5 policies created through the API (ID -> document).
+	policyDocs map[string]map[string]any
+	// authDetailTypes holds RAR types (ID = base64url of the type URN -> document).
+	authDetailTypes map[string]map[string]any
+	// customAttrs holds CEL attributes created through the API (ID -> document).
+	customAttrs map[string]map[string]any
 
 	// DenyPolicyRead simulates an API client without readAccessPolicies.
 	DenyPolicyRead bool
@@ -107,7 +114,10 @@ func New(t testing.TB) *Server {
 		access: map[string]map[string]any{},
 		agents: map[string]map[string]any{},
 		// Every tenant has this built-in policy.
-		policies: map[string]string{"1": "Allow access from all devices"},
+		policies:        map[string]string{"1": "Allow access from all devices"},
+		policyDocs:      map[string]map[string]any{},
+		authDetailTypes: map[string]map[string]any{},
+		customAttrs:     map[string]map[string]any{},
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
@@ -348,6 +358,15 @@ func (s *Server) Names() []string {
 	for _, a := range s.agents {
 		out = append(out, str(a["displayName"]))
 	}
+	for _, p := range s.policyDocs {
+		out = append(out, str(p["name"]))
+	}
+	for _, t := range s.authDetailTypes {
+		out = append(out, str(t["type"]))
+	}
+	for _, a := range s.customAttrs {
+		out = append(out, str(a["name"]))
+	}
 	return out
 }
 
@@ -404,6 +423,10 @@ var (
 	reApps   = regexp.MustCompile(`^(?:/appaccess)?/v1\.0/applications$`)
 	reAccess = regexp.MustCompile(`^/v1\.0/owner/applications/([^/]+)/entitlements$`)
 	reAgent  = regexp.MustCompile(`^/v1\.0/Agents/([^/]+)$`)
+
+	rePolicy         = regexp.MustCompile(`^/v5\.0/policyvault/accesspolicy/([^/]+)$`)
+	reAuthDetailType = regexp.MustCompile(`^/oidc-mgmt/v1\.0/auth-detail-types/([^/]+)$`)
+	reAttribute      = regexp.MustCompile(`^/v1\.0/attributes/([^/]+)$`)
 )
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
@@ -460,8 +483,22 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case reAgent.MatchString(p):
 		s.agent(w, r, body, reAgent.FindStringSubmatch(p)[1])
 
+	case p == "/v5.0/policyvault/accesspolicy" && r.Method == http.MethodPost:
+		s.createPolicy(w, body)
 	case p == "/v5.0/policyvault/accesspolicy" && r.Method == http.MethodGet:
 		s.accessPolicies(w, r)
+	case rePolicy.MatchString(p):
+		s.policyDoc(w, r, body, rePolicy.FindStringSubmatch(p)[1])
+
+	case p == "/oidc-mgmt/v1.0/auth-detail-types" && r.Method == http.MethodPost:
+		s.createAuthDetailType(w, body)
+	case reAuthDetailType.MatchString(p):
+		s.authDetailType(w, r, body, reAuthDetailType.FindStringSubmatch(p)[1])
+
+	case p == "/v1.0/attributes" && r.Method == http.MethodPost:
+		s.createCustomAttr(w, body)
+	case reAttribute.MatchString(p):
+		s.customAttr(w, r, body, reAttribute.FindStringSubmatch(p)[1])
 
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "mock: no route for " + r.Method + " " + p})
@@ -1242,4 +1279,193 @@ func (s *Server) agent(w http.ResponseWriter, r *http.Request, body []byte, id s
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, nil)
 	}
+}
+
+// --- access policies (full documents), RAR types, CEL attributes -------------------------
+
+// createPolicy stores a v5 policy. Like Verify, it rejects a rule with more than one condition of
+// the same type, and returns the numeric ID.
+func (s *Server) createPolicy(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["name"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "name is required"})
+		return
+	}
+	for _, id := range sortedKeys(s.policies) {
+		if s.policies[id] == str(doc["name"]) {
+			writeJSON(w, http.StatusConflict, map[string]any{"messageId": "CSIBI0011E", "messageDescription": "policy name exists"})
+			return
+		}
+	}
+	s.nextID++
+	id := strconv.Itoa(2000000 + s.nextID)
+	n, _ := strconv.Atoi(id)
+	doc["id"] = n
+	fillDefaultAuthnMethods(doc)
+	s.policies[id] = str(doc["name"])
+	s.policyDocs[id] = doc
+	writeJSON(w, http.StatusCreated, map[string]any{"id": n})
+}
+
+func (s *Server) policyDoc(w http.ResponseWriter, r *http.Request, body []byte, id string) {
+	doc, ok := s.policyDocs[id]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "policy " + id + " not found"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, doc)
+	case http.MethodPut:
+		var next map[string]any
+		if err := json.Unmarshal(body, &next); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "bad body"})
+			return
+		}
+		next["id"] = doc["id"]
+		fillDefaultAuthnMethods(next)
+		s.policyDocs[id] = next
+		s.policies[id] = str(next["name"])
+		writeJSON(w, http.StatusOK, next)
+	case http.MethodDelete:
+		delete(s.policyDocs, id)
+		delete(s.policies, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+func (s *Server) createAuthDetailType(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["type"]) == "" || str(doc["schema"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "type and schema are required"})
+		return
+	}
+	var schemaDoc map[string]any
+	if err := json.Unmarshal([]byte(str(doc["schema"])), &schemaDoc); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "schema is not JSON"})
+		return
+	}
+	id := base64.RawURLEncoding.EncodeToString([]byte(str(doc["type"])))
+	if _, exists := s.authDetailTypes[id]; exists {
+		writeJSON(w, http.StatusConflict, map[string]any{"messageDescription": "type exists"})
+		return
+	}
+	doc["id"] = id
+	s.authDetailTypes[id] = doc
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) authDetailType(w http.ResponseWriter, r *http.Request, body []byte, id string) {
+	doc, ok := s.authDetailTypes[id]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "type not found"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, doc)
+	case http.MethodPut:
+		var next map[string]any
+		if err := json.Unmarshal(body, &next); err != nil || str(next["type"]) != str(doc["type"]) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "type cannot change"})
+			return
+		}
+		next["id"] = id
+		s.authDetailTypes[id] = next
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodDelete:
+		delete(s.authDetailTypes, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+func (s *Server) createCustomAttr(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["name"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "name is required"})
+		return
+	}
+	s.nextID++
+	id := fmt.Sprintf("%08x-0000-4000-8000-%012x", s.nextID, s.nextID)
+	doc["id"] = id
+	s.customAttrs[id] = doc
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) customAttr(w http.ResponseWriter, r *http.Request, body []byte, id string) {
+	doc, ok := s.customAttrs[id]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "attribute not found"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, doc)
+	case http.MethodPut:
+		var next map[string]any
+		if err := json.Unmarshal(body, &next); err != nil {
+			writeJSON(w, http.StatusBadRequest, nil)
+			return
+		}
+		next["id"] = id
+		s.customAttrs[id] = next
+		writeJSON(w, http.StatusOK, next)
+	case http.MethodDelete:
+		delete(s.customAttrs, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, nil)
+	}
+}
+
+// fillDefaultAuthnMethods mimics Verify, which stores ["anyFactor"] for a rule sent with no
+// authn methods (seen on a real tenant, 2026-12-17).
+func fillDefaultAuthnMethods(doc map[string]any) {
+	rules, _ := doc["rules"].([]any)
+	for _, r := range rules {
+		res, _ := r.(map[string]any)["result"].(map[string]any)
+		if m, _ := res["authnMethods"].([]any); len(m) == 0 {
+			res["authnMethods"] = []any{"anyFactor"}
+		}
+	}
+}
+
+// PolicyIDByName returns the ID of a policy created through the API, or "".
+func (s *Server) PolicyIDByName(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range sortedKeys(s.policyDocs) {
+		if str(s.policyDocs[id]["name"]) == name {
+			return id
+		}
+	}
+	return ""
+}
+
+// PolicyDoc returns a copy of a full access policy created through the API.
+func (s *Server) PolicyDoc(id string) map[string]any { return s.get(s.policyDocs, id) }
+
+// EditPolicyDoc changes a policy behind the provider's back (drift).
+func (s *Server) EditPolicyDoc(id string, f func(map[string]any)) { s.edit(s.policyDocs, id, f) }
+
+// AuthDetailType returns a copy of a RAR type by ID.
+func (s *Server) AuthDetailType(id string) map[string]any { return s.get(s.authDetailTypes, id) }
+
+// DeleteAuthDetailType removes a RAR type behind the provider's back.
+func (s *Server) DeleteAuthDetailType(id string) { s.del(s.authDetailTypes, id) }
+
+// CustomAttr returns a copy of a CEL attribute by ID.
+func (s *Server) CustomAttr(id string) map[string]any { return s.get(s.customAttrs, id) }
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

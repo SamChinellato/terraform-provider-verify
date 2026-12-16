@@ -69,12 +69,14 @@ type oidcApplicationModel struct {
 type claimModel struct {
 	Name            types.String `tfsdk:"name"`
 	Source          types.String `tfsdk:"source"`
+	Value           types.String `tfsdk:"value"`
 	UpdateOnRefresh types.Bool   `tfsdk:"update_on_refresh"`
 }
 
 var claimAttrTypes = map[string]attr.Type{
 	"name":              types.StringType,
 	"source":            types.StringType,
+	"value":             types.StringType,
 	"update_on_refresh": types.BoolType,
 }
 
@@ -100,8 +102,12 @@ func claimsAttribute(description string) schema.ListNestedAttribute {
 					Required:    true,
 				},
 				"source": schema.StringAttribute{
-					Description: "Verify attribute to read the value from, by name (e.g. `groupIds`) or ID.",
-					Required:    true,
+					Description: "Verify attribute to read the value from, by name (e.g. `groupIds`) or ID. Set this or `value`.",
+					Optional:    true,
+				},
+				"value": schema.StringAttribute{
+					Description: "A fixed JSON value for the claim, e.g. `jsonencode({ sub = verify_agent.a.id })` for `may_act`. Set this or `source`.",
+					Optional:    true,
 				},
 				"update_on_refresh": schema.BoolAttribute{
 					Description: "Recompute the claim when the token is refreshed.",
@@ -314,6 +320,16 @@ func (r *oidcApplicationResource) claimsToSpec(ctx context.Context, list types.L
 	diags.Append(list.ElementsAs(ctx, &models, false)...)
 	out := make([]claim, 0, len(models))
 	for _, cm := range models {
+		hasSource := !cm.Source.IsNull() && cm.Source.ValueString() != ""
+		hasValue := !cm.Value.IsNull() && cm.Value.ValueString() != ""
+		if hasSource == hasValue {
+			diags.AddError("Invalid claim", "claim "+cm.Name.ValueString()+" needs exactly one of source or value")
+			continue
+		}
+		if hasValue {
+			out = append(out, claim{Name: cm.Name.ValueString(), Value: cm.Value.ValueString(), UpdateOnRefresh: cm.UpdateOnRefresh.ValueBool()})
+			continue
+		}
 		id, err := r.client.ResolveAttributeID(ctx, cm.Source.ValueString())
 		if err != nil {
 			diags.AddError("Unknown claim source attribute", err.Error())
@@ -327,7 +343,7 @@ func (r *oidcApplicationResource) claimsToSpec(ctx context.Context, list types.L
 // fromSpec writes a spec read from Verify into the model. prior supplies the
 // attribute names used in configuration so that claim sources round-trip.
 func (r *oidcApplicationResource) fromSpec(ctx context.Context, id string, s *oidcSpec, m *oidcApplicationModel, diags *diag.Diagnostics) {
-	priorSources := func(list types.List) map[string]string {
+	priorOf := func(list types.List, value bool) map[string]string {
 		var models []claimModel
 		out := map[string]string{}
 		if list.IsNull() || list.IsUnknown() {
@@ -335,12 +351,16 @@ func (r *oidcApplicationResource) fromSpec(ctx context.Context, id string, s *oi
 		}
 		list.ElementsAs(ctx, &models, false)
 		for _, cm := range models {
-			out[cm.Name.ValueString()] = cm.Source.ValueString()
+			if value {
+				out[cm.Name.ValueString()] = cm.Value.ValueString()
+			} else {
+				out[cm.Name.ValueString()] = cm.Source.ValueString()
+			}
 		}
 		return out
 	}
-	idPrior := priorSources(m.IDTokenClaims)
-	atPrior := priorSources(m.AccessTokenClaims)
+	idPrior, idPriorV := priorOf(m.IDTokenClaims, false), priorOf(m.IDTokenClaims, true)
+	atPrior, atPriorV := priorOf(m.AccessTokenClaims, false), priorOf(m.AccessTokenClaims, true)
 
 	m.ID = types.StringValue(id)
 	m.Name = types.StringValue(s.Name)
@@ -365,8 +385,8 @@ func (r *oidcApplicationResource) fromSpec(ctx context.Context, id string, s *oi
 	m.AccessTokenLifetime = types.Int64Value(s.AccessTokenExpiry)
 	m.RefreshToken = types.BoolValue(s.RefreshToken)
 	m.RefreshTokenLifetime = types.Int64Value(s.RefreshTokenExpiry)
-	m.IDTokenClaims = r.claimsFromSpec(ctx, s.IDTokenClaims, idPrior, diags)
-	m.AccessTokenClaims = r.claimsFromSpec(ctx, s.AccessTokenClaims, atPrior, diags)
+	m.IDTokenClaims = r.claimsFromSpec(ctx, s.IDTokenClaims, idPrior, idPriorV, diags)
+	m.AccessTokenClaims = r.claimsFromSpec(ctx, s.AccessTokenClaims, atPrior, atPriorV, diags)
 	optionalFromSpec(ctx, s, m, diags)
 	m.ClientID = types.StringValue(s.ClientID)
 	// Verify may omit or mask the secret on reads; keep what we already have.
@@ -377,12 +397,27 @@ func (r *oidcApplicationResource) fromSpec(ctx context.Context, id string, s *oi
 	}
 }
 
-func (r *oidcApplicationResource) claimsFromSpec(ctx context.Context, claims []claim, prior map[string]string, diags *diag.Diagnostics) types.List {
+func (r *oidcApplicationResource) claimsFromSpec(ctx context.Context, claims []claim, prior, priorValues map[string]string, diags *diag.Diagnostics) types.List {
 	elems := make([]attr.Value, 0, len(claims))
 	for _, c := range claims {
+		source, value := types.StringNull(), types.StringNull()
+		if c.Value != "" {
+			value = types.StringValue(c.Value)
+			// Keep the configured JSON text when Verify returns the same document.
+			if p, ok := priorValues[c.Name]; ok {
+				if a, err1 := canonicalJSON(p); err1 == nil {
+					if b, err2 := canonicalJSON(c.Value); err2 == nil && a == b {
+						value = types.StringValue(p)
+					}
+				}
+			}
+		} else {
+			source = types.StringValue(r.client.AttributeName(ctx, c.SourceID, prior[c.Name]))
+		}
 		obj, d := types.ObjectValue(claimAttrTypes, map[string]attr.Value{
 			"name":              types.StringValue(c.Name),
-			"source":            types.StringValue(r.client.AttributeName(ctx, c.SourceID, prior[c.Name])),
+			"source":            source,
+			"value":             value,
 			"update_on_refresh": types.BoolValue(c.UpdateOnRefresh),
 		})
 		diags.Append(d...)

@@ -103,6 +103,9 @@ func (p *verifyProvider) Resources(_ context.Context) []func() resource.Resource
 		NewApplicationAccessResource,
 		NewAgentResource,
 		NewAgentLinkResource,
+		NewAuthDetailTypeResource,
+		NewCustomAttributeResource,
+		NewAccessPolicyResource,
 	}
 }
 
