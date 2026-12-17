@@ -70,7 +70,11 @@ func (r *playbookResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Validators:    []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[a-z][a-z0-9_]{1,62}$`), "must be snake_case")},
 			},
-			"name":        schema.StringAttribute{Required: true},
+			"name": schema.StringAttribute{
+				Description: "Display name. Letters, digits and underscores only (Verify refuses others).",
+				Required:    true,
+				Validators:  []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[A-Za-z0-9_]{1,100}$`), "letters, digits and _ only")},
+			},
 			"description": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("")},
 			"model": schema.StringAttribute{
 				Description: "The workflow model as JSON (`jsonencode({ model = [...nodes], propertiesSchemaVersion = \"5.2\" })`). Node `input` and `output` are JSON values, not strings.",

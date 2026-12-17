@@ -13,7 +13,7 @@ import (
 const signalsConfig = `
 resource "verify_playbook" "suspend" {
   reference   = "tfacc_suspend_agent"
-  name        = "tfacc suspend agent"
+  name        = "tfacc_suspend_agent"
   description = %q
   model = jsonencode({
     propertiesSchemaVersion = "5.2"
