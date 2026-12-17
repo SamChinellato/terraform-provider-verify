@@ -67,6 +67,10 @@ Refer to the following table to select the required entitlements when generating
 | Access policies | Manage access policies | `manageAccessPolicies` | `verify_access_policy` (resource) |
 | RAR types | Manage authorization detail types | `manageAuthDetailTypes` | `verify_authorization_detail_type` |
 | CEL attributes | Manage attribute sources | `manageAttributes` | `verify_custom_attribute` |
+| Playbooks | Manage flows | `manageFlows` | `verify_playbook` |
+| Event types | Manage event types | `manageEventTypes` | `verify_event_type` |
+| Key service secrets | Manage secrets | `manageSecrets` | `verify_keyservice_secret` |
+| Receiver streams | Manage SSF receiver stream | `manageSsfReceiverStream` | `verify_signal_stream` |
 
 You can set `tenant`, `client_id` and `client_secret` in the `provider "verify"` block instead, but keep the secret out of version control.
 

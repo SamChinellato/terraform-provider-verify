@@ -19,6 +19,7 @@
 package verifytest
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -95,6 +96,12 @@ type Server struct {
 	authDetailTypes map[string]map[string]any
 	// customAttrs holds CEL attributes created through the API (ID -> document).
 	customAttrs map[string]map[string]any
+	// playbooks (reference -> document), eventTypes (eventId -> document), secrets (group/name -> doc),
+	// rxStreams (ID -> document): the shared signals APIs.
+	playbooks  map[string]map[string]any
+	eventTypes map[string]map[string]any
+	secrets    map[string]map[string]any
+	rxStreams  map[string]map[string]any
 
 	// DenyPolicyRead simulates an API client without readAccessPolicies.
 	DenyPolicyRead bool
@@ -118,6 +125,10 @@ func New(t testing.TB) *Server {
 		policyDocs:      map[string]map[string]any{},
 		authDetailTypes: map[string]map[string]any{},
 		customAttrs:     map[string]map[string]any{},
+		playbooks:       map[string]map[string]any{},
+		eventTypes:      map[string]map[string]any{},
+		secrets:         map[string]map[string]any{},
+		rxStreams:       map[string]map[string]any{},
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
@@ -367,6 +378,18 @@ func (s *Server) Names() []string {
 	for _, a := range s.customAttrs {
 		out = append(out, str(a["name"]))
 	}
+	for ref := range s.playbooks {
+		out = append(out, ref)
+	}
+	for _, e := range s.eventTypes {
+		out = append(out, str(e["eventTypeUri"]))
+	}
+	for k := range s.secrets {
+		out = append(out, strings.SplitN(k, "/", 2)[1])
+	}
+	for _, st := range s.rxStreams {
+		out = append(out, str(st["name"]))
+	}
 	return out
 }
 
@@ -427,6 +450,13 @@ var (
 	rePolicy         = regexp.MustCompile(`^/v5\.0/policyvault/accesspolicy/([^/]+)$`)
 	reAuthDetailType = regexp.MustCompile(`^/oidc-mgmt/v1\.0/auth-detail-types/([^/]+)$`)
 	reAttribute      = regexp.MustCompile(`^/v1\.0/attributes/([^/]+)$`)
+
+	rePlaybook        = regexp.MustCompile(`^/v1\.0/config/models/([^/]+)$`)
+	rePlaybookPublish = regexp.MustCompile(`^/v1\.0/config/models/([^/]+)/publish$`)
+	reEventType       = regexp.MustCompile(`^/maestro/config/v1\.0/event-types/([^/]+)$`)
+	reSecretGroup     = regexp.MustCompile(`^/keyservice/v1\.0/secrets/([^/]+)$`)
+	reSecret          = regexp.MustCompile(`^/keyservice/v1\.0/secrets/([^/]+)/([^/]+)$`)
+	reStream          = regexp.MustCompile(`^/antenna-rx/v1\.0/rx-streams/([^/]+)$`)
 )
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
@@ -494,6 +524,35 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.createAuthDetailType(w, body)
 	case reAuthDetailType.MatchString(p):
 		s.authDetailType(w, r, body, reAuthDetailType.FindStringSubmatch(p)[1])
+
+	case p == "/v1.0/config/models" && r.Method == http.MethodPost:
+		s.createPlaybook(w, r, body)
+	case rePlaybookPublish.MatchString(p):
+		s.publishPlaybook(w, rePlaybookPublish.FindStringSubmatch(p)[1])
+	case rePlaybook.MatchString(p):
+		s.playbook(w, r, body, rePlaybook.FindStringSubmatch(p)[1])
+
+	case p == "/maestro/config/v1.0/event-types" && r.Method == http.MethodPost:
+		s.createEventType(w, body)
+	case p == "/maestro/config/v1.0/event-types" && r.Method == http.MethodGet:
+		list := []any{}
+		for _, id := range sortedKeys(s.eventTypes) {
+			list = append(list, s.eventTypes[id])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"eventTypes": list})
+	case reEventType.MatchString(p):
+		s.item(w, r, body, s.eventTypes, reEventType.FindStringSubmatch(p)[1], "eventId")
+
+	case reSecretGroup.MatchString(p) && r.Method == http.MethodPost:
+		s.createSecret(w, body, reSecretGroup.FindStringSubmatch(p)[1])
+	case reSecret.MatchString(p):
+		m := reSecret.FindStringSubmatch(p)
+		s.secret(w, r, body, m[1]+"/"+m[2])
+
+	case p == "/antenna-rx/v1.0/rx-streams" && r.Method == http.MethodPost:
+		s.createStream(w, body)
+	case reStream.MatchString(p):
+		s.item(w, r, body, s.rxStreams, reStream.FindStringSubmatch(p)[1], "id")
 
 	case p == "/v1.0/attributes" && r.Method == http.MethodPost:
 		s.createCustomAttr(w, body)
@@ -1468,4 +1527,235 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// --- shared signals: playbooks, event types, key service secrets, receiver streams -------------
+
+// createPlaybook takes the console's multipart upload. Like Verify it needs reference and type on
+// create and rejects a node input/output that is a string.
+func (s *Server) createPlaybook(w http.ResponseWriter, r *http.Request, body []byte) {
+	form, model, ok := parsePlaybookForm(w, r, body)
+	if !ok {
+		return
+	}
+	ref := form["reference"]
+	if ref == "" || form["type"] != "event" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageId": "CSIBZ0017E", "details": "reference and type are required"})
+		return
+	}
+	if _, exists := s.playbooks[ref]; exists {
+		writeJSON(w, http.StatusConflict, map[string]any{"messageDescription": "playbook exists"})
+		return
+	}
+	s.nextID++
+	s.playbooks[ref] = map[string]any{"id": fmt.Sprintf("pb-%d", s.nextID), "reference": ref, "name": form["name"], "description": form["description"],
+		"type": "event", "status": "draft", "model": model}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) publishPlaybook(w http.ResponseWriter, ref string) {
+	pb, ok := s.playbooks[ref]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "no playbook"})
+		return
+	}
+	if pb["status"] != "draft" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageId": "CSIBZ0069E", "messageDescription": "already published"})
+		return
+	}
+	pb["status"] = "deployed"
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) playbook(w http.ResponseWriter, r *http.Request, body []byte, ref string) {
+	pb, ok := s.playbooks[ref]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "no playbook"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, pb)
+	case http.MethodPut:
+		form, model, ok := parsePlaybookForm(w, r, body)
+		if !ok {
+			return
+		}
+		if form["reference"] != "" || form["type"] != "" || model["reference"] != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"messageId": "CSIBZ0017E", "details": "reference/type input is not supported for this operation."})
+			return
+		}
+		pb["name"], pb["description"], pb["model"] = form["name"], form["description"], model
+		writeJSON(w, http.StatusOK, map[string]any{"executionUrl": nil})
+	case http.MethodDelete:
+		delete(s.playbooks, ref)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func parsePlaybookForm(w http.ResponseWriter, r *http.Request, body []byte) (map[string]string, map[string]any, bool) {
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "multipart expected"})
+		return nil, nil, false
+	}
+	form := map[string]string{}
+	for k, v := range r.MultipartForm.Value {
+		form[k] = v[0]
+	}
+	f, _, err := r.FormFile("model")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "model file expected"})
+		return nil, nil, false
+	}
+	raw, _ := io.ReadAll(f)
+	var model map[string]any
+	if err := json.Unmarshal(raw, &model); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "model is not JSON"})
+		return nil, nil, false
+	}
+	nodes, _ := model["model"].([]any)
+	for _, n := range nodes {
+		nm, _ := n.(map[string]any)
+		if _, isStr := nm["input"].(string); isStr {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"messageId": "CSIBZ0055E", "errors": []any{map[string]any{"messageDescription": "Mismatched datatype in 'input' property. Expected: Object, Found: String."}}})
+			return nil, nil, false
+		}
+	}
+	return form, model, true
+}
+
+func (s *Server) createEventType(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["eventTypeUri"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "eventTypeUri required"})
+		return
+	}
+	for _, e := range s.eventTypes {
+		if e["eventTypeUri"] == doc["eventTypeUri"] {
+			writeJSON(w, http.StatusConflict, map[string]any{"messageDescription": "exists"})
+			return
+		}
+	}
+	for _, a := range doc["receivedEventActions"].([]any) {
+		ref := str(a.(map[string]any)["action"].(map[string]any)["workflowId"])
+		if _, ok := s.playbooks[ref]; !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "unknown workflowId " + ref})
+			return
+		}
+	}
+	s.nextID++
+	id := fmt.Sprintf("ev-%d", s.nextID)
+	doc["eventId"] = id
+	s.eventTypes[id] = doc
+	writeJSON(w, http.StatusCreated, map[string]any{"eventId": id})
+}
+
+// item serves GET/PUT/DELETE on a JSON document keyed by ID, keeping idKey on PUT.
+func (s *Server) item(w http.ResponseWriter, r *http.Request, body []byte, store map[string]map[string]any, id, idKey string) {
+	doc, ok := store[id]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"messageDescription": "not found"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, doc)
+	case http.MethodPut:
+		var next map[string]any
+		if err := json.Unmarshal(body, &next); err != nil {
+			writeJSON(w, http.StatusBadRequest, nil)
+			return
+		}
+		next[idKey] = id
+		for k, v := range doc { // server-set fields survive a PUT
+			if _, set := next[k]; !set && (k == "status" || k == "createdAt") {
+				next[k] = v
+			}
+		}
+		store[id] = next
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodDelete:
+		delete(store, id)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) createSecret(w http.ResponseWriter, body []byte, group string) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["name"]) == "" || str(doc["value"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "name and value required"})
+		return
+	}
+	k := group + "/" + str(doc["name"])
+	if _, exists := s.secrets[k]; exists {
+		writeJSON(w, http.StatusConflict, nil)
+		return
+	}
+	s.secrets[k] = doc
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) secret(w http.ResponseWriter, r *http.Request, body []byte, k string) {
+	doc, ok := s.secrets[k]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, nil)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet: // like Verify: never the value
+		writeJSON(w, http.StatusOK, map[string]any{"name": doc["name"], "groupName": doc["groupName"], "description": doc["description"], "type": doc["type"]})
+	case http.MethodPut:
+		var next map[string]any
+		json.Unmarshal(body, &next)
+		s.secrets[k] = next
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodPatch:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"messageId": "CSIAK4305E"})
+	case http.MethodDelete:
+		delete(s.secrets, k)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) createStream(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["name"]) == "" {
+		writeJSON(w, http.StatusBadRequest, nil)
+		return
+	}
+	ref := obj(obj(doc, "authorizationScheme"), "attributes")["clientSecretRef"].(map[string]any)
+	if _, ok := s.secrets[str(ref["group"])+"/"+str(ref["name"])]; !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "client secret not found"})
+		return
+	}
+	s.nextID++
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", s.nextID)
+	doc["id"], doc["status"] = id, "enabled"
+	obj(obj(doc, "ssfStream"), "delivery")["endpoint_url"] = s.URL() + "/v1.0/ssf-rx/streams/" + id
+	s.rxStreams[id] = doc
+	writeJSON(w, http.StatusCreated, doc)
+}
+
+// Playbook returns a copy of a playbook by reference.
+func (s *Server) Playbook(ref string) map[string]any { return s.get(s.playbooks, ref) }
+
+// SecretDoc returns the stored secret including its value (mock-only, for assertions).
+func (s *Server) SecretDoc(group, name string) map[string]any {
+	return s.get(s.secrets, group+"/"+name)
+}
+
+// EditEventType changes an event type behind the provider's back.
+func (s *Server) EditEventType(id string, f func(map[string]any)) { s.edit(s.eventTypes, id, f) }
+
+// EventTypeIDByURI finds an event type's ID.
+func (s *Server) EventTypeIDByURI(uri string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, e := range s.eventTypes {
+		if e["eventTypeUri"] == uri {
+			return id
+		}
+	}
+	return ""
 }
