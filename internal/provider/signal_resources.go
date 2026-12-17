@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -94,15 +95,39 @@ func (m *playbookModel) toAPI() client.Playbook {
 	return client.Playbook{Reference: m.Reference.ValueString(), Name: m.Name.ValueString(), Description: m.Description.ValueString(), Model: m.Model.ValueString()}
 }
 
-// fromAPI keeps the configured model when Verify's copy is the same document apart from the
-// fields Verify adds itself (reference), so it does not drift.
+// fromAPI keeps the configured model when Verify's copy is the same document apart from what
+// Verify normalises itself: it adds `reference`, and turns propertiesSchemaVersion "5.2" into the
+// number 5.2. Neither is drift.
 func (m *playbookModel) fromAPI(p *client.Playbook) {
 	m.ID = types.StringValue(p.ID)
 	m.Reference = types.StringValue(p.Reference)
 	m.Name = types.StringValue(p.Name)
 	m.Description = types.StringValue(p.Description)
 	m.Status = types.StringValue(p.Status)
-	m.Model = keepJSON(m.Model, withoutKey(p.Model, "reference"))
+	got := normalisePlaybookModel(withoutKey(p.Model, "reference"))
+	if !m.Model.IsNull() && !m.Model.IsUnknown() && normalisePlaybookModel(m.Model.ValueString()) == got {
+		return
+	}
+	// No configured text to keep (import, or a real change): report the normalised form, which is
+	// what jsonencode() of a config with propertiesSchemaVersion = "5.2" produces.
+	m.Model = types.StringValue(got)
+}
+
+// normalisePlaybookModel returns a canonical form for comparison: sorted keys and
+// propertiesSchemaVersion as a string.
+func normalisePlaybookModel(doc string) string {
+	var v map[string]any
+	if err := json.Unmarshal([]byte(doc), &v); err != nil {
+		return doc
+	}
+	if psv, ok := v["propertiesSchemaVersion"]; ok {
+		v["propertiesSchemaVersion"] = fmt.Sprint(psv)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return doc
+	}
+	return string(b)
 }
 
 func (r *playbookResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {

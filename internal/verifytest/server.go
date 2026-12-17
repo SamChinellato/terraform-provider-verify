@@ -1548,6 +1548,7 @@ func (s *Server) createPlaybook(w http.ResponseWriter, r *http.Request, body []b
 		return
 	}
 	s.nextID++
+	normaliseModel(model, ref)
 	s.playbooks[ref] = map[string]any{"id": fmt.Sprintf("pb-%d", s.nextID), "reference": ref, "name": form["name"], "description": form["description"],
 		"type": "event", "status": "draft", "model": model}
 	w.WriteHeader(http.StatusCreated)
@@ -1585,12 +1586,23 @@ func (s *Server) playbook(w http.ResponseWriter, r *http.Request, body []byte, r
 			writeJSON(w, http.StatusBadRequest, map[string]any{"messageId": "CSIBZ0017E", "details": "reference/type input is not supported for this operation."})
 			return
 		}
+		normaliseModel(model, ref)
 		pb["name"], pb["description"], pb["model"] = form["name"], form["description"], model
 		writeJSON(w, http.StatusOK, map[string]any{"executionUrl": nil})
 	case http.MethodDelete:
 		delete(s.playbooks, ref)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// normaliseModel mimics Verify: it stores propertiesSchemaVersion as a number and adds the reference.
+func normaliseModel(model map[string]any, ref string) {
+	if v, ok := model["propertiesSchemaVersion"].(string); ok {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			model["propertiesSchemaVersion"] = f
+		}
+	}
+	model["reference"] = ref
 }
 
 func parsePlaybookForm(w http.ResponseWriter, r *http.Request, body []byte) (map[string]string, map[string]any, bool) {
