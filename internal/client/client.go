@@ -152,7 +152,9 @@ type request struct {
 // and decodes a JSON response into out when out is non-nil.
 func (c *Client) do(ctx context.Context, r request, out any) (*http.Response, error) {
 	var payload []byte
-	if r.body != nil {
+	if raw, ok := r.body.(rawBody); ok {
+		payload = raw // already encoded (e.g. multipart); sent as is
+	} else if r.body != nil {
 		var err error
 		if payload, err = json.Marshal(r.body); err != nil {
 			return nil, fmt.Errorf("encoding request body: %w", err)
