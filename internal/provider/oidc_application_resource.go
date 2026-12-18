@@ -369,8 +369,10 @@ func (r *oidcApplicationResource) fromSpec(ctx context.Context, id string, s *oi
 	m.Enabled = types.BoolValue(s.Enabled)
 	m.VisibleOnLaunchpad = types.BoolValue(s.VisibleOnLaunchpad)
 	m.ApplicationURL = types.StringValue(s.ApplicationURL)
-	m.RedirectURIs = stringList(s.RedirectURIs, diags)
-	m.PostLogoutRedirectURIs = stringList(s.PostLogoutURIs, diags)
+	// Verify may return URI lists in another order. Keep the order already in the model (the plan or
+	// prior state) when the members are the same, so a reorder is neither drift nor an apply error.
+	m.RedirectURIs = stringList(keepOrder(ctx, m.RedirectURIs, s.RedirectURIs), diags)
+	m.PostLogoutRedirectURIs = stringList(keepOrder(ctx, m.PostLogoutRedirectURIs, s.PostLogoutURIs), diags)
 	m.GrantTypes = stringSet(s.GrantTypes)
 	m.RequirePKCE = types.BoolValue(s.RequirePKCE)
 	m.ClientAuthMethod = types.StringValue(s.ClientAuthMethod)
@@ -426,6 +428,28 @@ func (r *oidcApplicationResource) claimsFromSpec(ctx context.Context, claims []c
 	l, d := types.ListValue(claimObjectType, elems)
 	diags.Append(d...)
 	return l
+}
+
+// keepOrder returns prior's order when got holds exactly the same strings (as a multiset), else got.
+func keepOrder(ctx context.Context, prior types.List, got []string) []string {
+	if prior.IsNull() || prior.IsUnknown() {
+		return got
+	}
+	var want []string
+	if d := prior.ElementsAs(ctx, &want, false); d.HasError() || len(want) != len(got) {
+		return got
+	}
+	count := map[string]int{}
+	for _, v := range got {
+		count[v]++
+	}
+	for _, v := range want {
+		if count[v] == 0 {
+			return got
+		}
+		count[v]--
+	}
+	return want
 }
 
 func stringList(values []string, diags *diag.Diagnostics) types.List {
