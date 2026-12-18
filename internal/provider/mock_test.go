@@ -440,3 +440,23 @@ data "verify_group" "g" {
 		},
 	})
 }
+
+// Verify returns redirect URIs sorted. A config listing them in another order must apply cleanly and
+// then plan no changes (it failed with "inconsistent result after apply" before keepOrder).
+func TestRedirectURIOrderFromVerifyIsNotDrift(t *testing.T) {
+	env := mockTarget(t)
+	config := env.Provider + `
+resource "verify_oidc_application" "app" {
+  name            = "tfacc-order"
+  application_url = "https://app.example.com/"
+  redirect_uris   = ["https://localhost:3000/auth/callback", "http://localhost:3000/auth/callback"]
+  grant_types     = ["authorization_code"]
+}
+`
+	env.Run(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{Config: config},
+			{Config: config, ConfigPlanChecks: expectAction("verify_oidc_application.app", plancheck.ResourceActionNoop)},
+		},
+	})
+}

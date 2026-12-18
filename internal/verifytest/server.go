@@ -989,6 +989,12 @@ func normalize(app map[string]any) {
 	if v, ok := oidc["requirePkceVerification"]; ok {
 		oidc["requirePkceVerification"] = strconv.FormatBool(flag(v))
 	}
+	// The tenant returns redirect URIs sorted, not in the order they were sent (seen 2026-12-18).
+	if uris, ok := props["redirectUris"].([]any); ok {
+		sorted := append([]any(nil), uris...)
+		sort.Slice(sorted, func(i, j int) bool { return fmt.Sprint(sorted[i]) < fmt.Sprint(sorted[j]) })
+		props["redirectUris"] = sorted
+	}
 }
 
 // merge returns base overlaid with over, recursing into nested objects.
