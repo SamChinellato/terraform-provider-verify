@@ -31,8 +31,12 @@ testacc:
 sweep:
 	set -a; . ./.env; set +a; go test ./internal/provider -count=1 -v -sweep=all
 
+# Regenerates the Terraform Registry docs in docs/ from the schemas and examples/.
+docs:
+	go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.20.1 generate --provider-name verify
+
 fmt:
 	gofmt -w .
 	terraform fmt -recursive examples modules
 
-.PHONY: default build install test cover testacc sweep fmt
+.PHONY: default build install test cover testacc sweep docs fmt

@@ -9,6 +9,7 @@ This guide covers setting the project up locally, how the code is organised, how
 - [Testing](#testing)
 - [Adding functionality](#adding-functionality)
 - [Conventions](#conventions)
+- [Releasing](#releasing)
 
 ## Set up
 
@@ -255,3 +256,21 @@ For settings that administrators may manage in the console, follow the pattern i
 - **Errors include the API's response.** `APIError.Error()` includes it, so pass `err.Error()` to `AddError` unchanged.
 - **Comments explain why, not what.** Especially Verify quirks, for example "Verify always creates agents as UNDER_REVIEW".
 - **Format before committing:** `make fmt`, and `go vet ./...` must pass.
+
+## Releasing
+
+Releases go to the [Terraform Registry](https://registry.terraform.io/providers/samchinellato/verify) as `samchinellato/verify`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which uses GoReleaser (`.goreleaser.yml`) to build every platform, write the `SHA256SUMS` file, sign it with the release GPG key and create a GitHub release. The Registry picks up new GitHub releases by itself.
+
+1. Regenerate the docs with `make docs` and commit any changes. The Registry renders `docs/` from the tagged commit. Doc text comes from the schema `Description`s and from `examples/provider/provider.tf`.
+2. Tag a commit on `main` with a [semantic version](https://semver.org/) and push the tag:
+
+   ```sh
+   git tag v0.2.1
+   git push origin v0.2.1
+   ```
+
+3. Check the run under **Actions**, then the release on GitHub.
+
+To try the build without publishing, run `go run github.com/goreleaser/goreleaser/v2@latest release --snapshot --clean --skip=sign`. The output lands in `dist/`.
+
+The workflow needs two repository secrets: `GPG_PRIVATE_KEY` (the ASCII-armored private key) and `PASSPHRASE`. The matching public key must be in the Registry under **User Settings > Signing Keys**, or the Registry rejects the release. The key must be RSA or DSA.
