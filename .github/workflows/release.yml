@@ -46,6 +46,12 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
+      # tfplugindocs uses terraform from PATH. Without it, it downloads one and
+      # fails on the expired HashiCorp signing key built into it.
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
       - name: Run tests
         run: go test ./... -count=1
 
