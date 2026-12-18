@@ -1,5 +1,12 @@
-# Builds, signs and publishes a GitHub release when a v* tag is pushed.
-# The Terraform Registry picks up new releases from there.
+# Releases the provider to GitHub, where the Terraform Registry picks it up.
+#
+# Runs on every push to main (i.e. every merged PR). It tags the next version
+# and runs GoReleaser to build, sign and publish the release. The version bump
+# is a patch by default. Put [minor] or [major] in the PR title (it ends up in
+# the merge commit message) to bump that part instead, or run the workflow by
+# hand from the Actions tab and pick the bump.
+#
+# Pushing a v* tag yourself also releases that exact version.
 #
 # Repository secrets required:
 #   GPG_PRIVATE_KEY  ASCII-armored private key (gpg --armor --export-secret-keys <id>)
@@ -8,33 +15,124 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
 
+# One release at a time, in merge order.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
           cache: true
+
+      - name: Run tests
+        run: go test ./... -count=1
+
+      - name: Check docs are up to date
+        run: |
+          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.20.1 generate --provider-name verify
+          if [ -n "$(git status --porcelain docs)" ]; then
+            git status --short docs
+            echo "::error::docs/ is out of date. Run 'make docs' and commit the result."
+            exit 1
+          fi
+
+      - name: Pick version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          existing=$(git tag --points-at HEAD --list 'v*' | head -1)
+          if [ -n "$existing" ]; then
+            if gh release view "$existing" >/dev/null 2>&1; then
+              echo "HEAD is already released as $existing; nothing to do."
+              echo "tag=" >> "$GITHUB_OUTPUT"
+            else
+              # Tagged by an earlier run that failed before releasing.
+              echo "HEAD is tagged $existing but has no release; releasing it."
+              echo "tag=$existing" >> "$GITHUB_OUTPUT"
+              echo "new=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          bump=patch
+          if [ "$EVENT" = workflow_dispatch ]; then
+            bump="$INPUT_BUMP"
+          elif grep -qiF '[major]' <<<"$COMMIT_MSG"; then
+            bump=major
+          elif grep -qiF '[minor]' <<<"$COMMIT_MSG"; then
+            bump=minor
+          fi
+
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -vE -- '-' | head -1)
+          IFS=. read -r major minor patch <<<"${last#v}"
+          case "$bump" in
+            major) major=$((${major:-0}+1)); minor=0; patch=0 ;;
+            minor) minor=$((${minor:-0}+1)); patch=0 ;;
+            *)     patch=$((${patch:-0}+1)) ;;
+          esac
+          tag="v${major:-0}.${minor:-0}.${patch}"
+          echo "Last release ${last:-none}, bump $bump -> $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "new=true" >> "$GITHUB_OUTPUT"
+
       - name: Import GPG key
+        if: steps.version.outputs.tag != ''
         uses: crazy-max/ghaction-import-gpg@v6
         id: import_gpg
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.PASSPHRASE }}
+
+      # Tags pushed with GITHUB_TOKEN don't start other workflows, so the
+      # release runs here rather than in a separate tag-triggered run.
+      - name: Tag release
+        if: steps.version.outputs.new == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git tag "$TAG"
+          git push origin "$TAG"
+
       - name: Run GoReleaser
+        if: steps.version.outputs.tag != ''
         uses: goreleaser/goreleaser-action@v6
         with:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
+          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}

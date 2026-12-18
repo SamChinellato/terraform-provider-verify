@@ -259,17 +259,11 @@ For settings that administrators may manage in the console, follow the pattern i
 
 ## Releasing
 
-Releases go to the [Terraform Registry](https://registry.terraform.io/providers/samchinellato/verify) as `samchinellato/verify`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which uses GoReleaser (`.goreleaser.yml`) to build every platform, write the `SHA256SUMS` file, sign it with the release GPG key and create a GitHub release. The Registry picks up new GitHub releases by itself.
+Releases go to the [Terraform Registry](https://registry.terraform.io/providers/samchinellato/verify) as `samchinellato/verify`. Every merge to `main` releases a new version. `.github/workflows/release.yml` runs the tests, checks that `docs/` is up to date, tags the next version and runs GoReleaser (`.goreleaser.yml`). GoReleaser builds every platform, writes the `SHA256SUMS` file, signs it with the release GPG key and creates a GitHub release. The Registry picks up new GitHub releases by itself.
 
-1. Regenerate the docs with `make docs` and commit any changes. The Registry renders `docs/` from the tagged commit. Doc text comes from the schema `Description`s and from `examples/provider/provider.tf`.
-2. Tag a commit on `main` with a [semantic version](https://semver.org/) and push the tag:
-
-   ```sh
-   git tag v0.2.1
-   git push origin v0.2.1
-   ```
-
-3. Check the run under **Actions**, then the release on GitHub.
+- **Version:** a patch bump by default (`v0.2.1` → `v0.2.2`). Put `[minor]` or `[major]` in the PR title to bump that part instead. To release by hand, use **Actions > Release > Run workflow** and pick the bump, or push a `v*` tag yourself to release that exact version.
+- **Docs:** run `make docs` and commit the result in the same PR. The Registry renders `docs/` from the tagged commit, and the release fails if they're out of date. The doc text comes from the schema `Description`s and from `examples/provider/provider.tf`.
+- **Failures:** nothing is released if the tests or the docs check fail. If a run fails after it tags the release, re-run it and it releases the same tag.
 
 To try the build without publishing, run `go run github.com/goreleaser/goreleaser/v2@latest release --snapshot --clean --skip=sign`. The output lands in `dist/`.
 
