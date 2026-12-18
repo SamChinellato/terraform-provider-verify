@@ -71,6 +71,7 @@ Refer to the following table to select the required entitlements when generating
 | Event types | Manage event types | `manageEventTypes` | `verify_event_type` |
 | Key service secrets | Manage secrets | `manageSecrets` | `verify_keyservice_secret` |
 | Receiver streams | Manage SSF receiver stream | `manageSsfReceiverStream` | `verify_signal_stream` |
+| STS token types | Manage STS clients and token types | `manageSTSClients` | `verify_token_type` |
 
 You can set `tenant`, `client_id` and `client_secret` in the `provider "verify"` block instead, but keep the secret out of version control.
 
@@ -119,6 +120,7 @@ To remove everything the configuration created, run `terraform destroy`. Terrafo
 | `verify_application_access` | Who may use an application: all users, or specific users and groups. |
 | `verify_agent` | An AI agent identity in the agent registry. |
 | `verify_agent_application_link` | Links an OIDC application to an agent, for example as the client the agent authenticates as. |
+| `verify_token_type` | An STS token type: an external JWT issuer (for example an AWS account's outbound identity tokens, or Google service account ID tokens) that Verify accepts in a token exchange, and how it maps the token's subject to an agent's external ID. Import by name. |
 
 ### Data sources
 

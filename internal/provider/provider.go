@@ -110,6 +110,7 @@ func (p *verifyProvider) Resources(_ context.Context) []func() resource.Resource
 		NewEventTypeResource,
 		NewSecretResource,
 		NewSignalStreamResource,
+		NewTokenTypeResource,
 	}
 }
 

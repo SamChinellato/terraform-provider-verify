@@ -100,6 +100,8 @@ type Server struct {
 	// rxStreams (ID -> document): the shared signals APIs.
 	playbooks  map[string]map[string]any
 	eventTypes map[string]map[string]any
+	// tokenTypes holds STS token types (ID -> document).
+	tokenTypes map[string]map[string]any
 	secrets    map[string]map[string]any
 	rxStreams  map[string]map[string]any
 
@@ -127,6 +129,7 @@ func New(t testing.TB) *Server {
 		customAttrs:     map[string]map[string]any{},
 		playbooks:       map[string]map[string]any{},
 		eventTypes:      map[string]map[string]any{},
+		tokenTypes:      map[string]map[string]any{},
 		secrets:         map[string]map[string]any{},
 		rxStreams:       map[string]map[string]any{},
 	}
@@ -454,6 +457,7 @@ var (
 	rePlaybook        = regexp.MustCompile(`^/v1\.0/config/models/([^/]+)$`)
 	rePlaybookPublish = regexp.MustCompile(`^/v1\.0/config/models/([^/]+)/publish$`)
 	reEventType       = regexp.MustCompile(`^/maestro/config/v1\.0/event-types/([^/]+)$`)
+	reTokenType       = regexp.MustCompile(`^/v1\.0/sts/tokentypes/([^/]+)$`)
 	reSecretGroup     = regexp.MustCompile(`^/keyservice/v1\.0/secrets/([^/]+)$`)
 	reSecret          = regexp.MustCompile(`^/keyservice/v1\.0/secrets/([^/]+)/([^/]+)$`)
 	reStream          = regexp.MustCompile(`^/antenna-rx/v1\.0/rx-streams/([^/]+)$`)
@@ -542,6 +546,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"eventTypes": list})
 	case reEventType.MatchString(p):
 		s.item(w, r, body, s.eventTypes, reEventType.FindStringSubmatch(p)[1], "eventId")
+
+	case p == "/v1.0/sts/tokentypes" && r.Method == http.MethodPost:
+		s.createTokenType(w, body)
+	case p == "/v1.0/sts/tokentypes" && r.Method == http.MethodGet:
+		list := []any{}
+		for _, id := range sortedKeys(s.tokenTypes) {
+			list = append(list, s.tokenTypes[id])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ststokenTypes": list, "count": len(list)})
+	case reTokenType.MatchString(p) && r.Method == http.MethodPatch:
+		writeJSON(w, http.StatusMethodNotAllowed, nil) // like the tenant
+	case reTokenType.MatchString(p):
+		s.item(w, r, body, s.tokenTypes, reTokenType.FindStringSubmatch(p)[1], "id")
 
 	case reSecretGroup.MatchString(p) && r.Method == http.MethodPost:
 		s.createSecret(w, body, reSecretGroup.FindStringSubmatch(p)[1])
@@ -1698,6 +1715,33 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request, body []byte, store
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
+
+// createTokenType behaves like the tenant: 201, no body, the new ID in Location; names are unique.
+func (s *Server) createTokenType(w http.ResponseWriter, body []byte) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil || str(doc["name"]) == "" || str(doc["issuer"]) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"messageDescription": "name and issuer required"})
+		return
+	}
+	for _, t := range s.tokenTypes {
+		if t["name"] == doc["name"] {
+			writeJSON(w, http.StatusConflict, map[string]any{"messageDescription": "exists"})
+			return
+		}
+	}
+	s.nextID++
+	id := fmt.Sprintf("tt-%d", s.nextID)
+	doc["id"] = id
+	s.tokenTypes[id] = doc
+	w.Header().Set("Location", s.srv.URL+"/oidc-mgmt/v1.0/sts/tokentypes/"+id)
+	w.WriteHeader(http.StatusCreated)
+}
+
+// EditTokenType changes a stored token type, as if edited in the console.
+func (s *Server) EditTokenType(id string, f func(map[string]any)) { s.edit(s.tokenTypes, id, f) }
+
+// TokenTypeID returns the ID of the token type with that name ("" if none).
+func (s *Server) TokenTypeID(name string) string { return s.findID(s.tokenTypes, "name", name) }
 
 func (s *Server) createSecret(w http.ResponseWriter, body []byte, group string) {
 	var doc map[string]any
